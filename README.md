@@ -12,6 +12,8 @@
 
 安卓版方案见 [安卓版实现路径.md](./安卓版实现路径.md)。
 
+安卓版源码在 [android/](./android/)（见 [android/README.md](./android/README.md)）。
+
 ## 下载
 
 前往 [Releases](https://github.com/xiaohui-gray/Gray-s-aserch-assistant/releases) 下载：
