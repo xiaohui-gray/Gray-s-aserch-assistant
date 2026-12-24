@@ -8,6 +8,14 @@
 
 详细产品介绍见 [软件介绍.md](./软件介绍.md)。
 
+## 下载
+
+前往 [Releases](https://github.com/xiaohui-gray/Gray-s-aserch-assistant/releases) 下载：
+
+- `hui-search-assistant-setup-0.1.0.exe` —— 安装版（可选是否创建桌面快捷方式）
+- `hui-search-assistant-0.1.0-portable.exe` —— 单文件便携版
+- `hui-search-assistant-0.1.0-win.zip` —— 免安装压缩包（解压后运行 `hui-search-assistant.exe`）
+
 ## 功能
 
 - **无首页搜索**：打开只有一个搜索框；结果统一展示封面、标题、作者、时长、播放量、发布时间、相关度
