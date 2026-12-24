@@ -53,6 +53,7 @@
                 <option value="click">最多播放</option>
               </select>
               <button id="results-llm" class="btn small" type="button" title="开启/关闭 LLM 相关性评估（关闭可加快搜索）">LLM 评估：开</button>
+              <button id="results-mode" class="btn small" type="button" title="宽松：不限分区，只用关键词；严格：只保留所选 B站 分区">宽松模式</button>
             </div>
             <div id="results-sources" class="chips"></div>
           </div>
@@ -145,7 +146,11 @@
               <h3>关键词过滤（按分区）</h3>
               <p class="muted small">每个分区有自己的 B站分区筛选（tids，可留空=不限）和关键词标签。命中关键词的视频会大幅降权排到后面；关闭 LLM 评估时，命中 2 个以上才折叠隐藏。</p>
               <div class="form">
-                <label>当前搜索分区 <select id="set-active-partition"></select></label>
+                <label>过滤模式 <select id="set-mode">
+                  <option value="loose">宽松模式（不限分区，只用关键词过滤）</option>
+                  <option value="strict">严格模式（只保留所选 B站 分区）</option>
+                </select></label>
+                <p class="muted small">勾选下方参与搜索的分区（可多选）。宽松模式忽略分区的 B站 tids，只用关键词；严格模式按所选分区的投稿分区过滤（B站 网页分区筛选已下线，改用搜索 API 核对）。</p>
               </div>
               <div id="partition-list" class="partition-list"></div>
               <div class="actions"><button class="btn small" id="partition-add" type="button">＋ 新建分区</button></div>
@@ -190,6 +195,18 @@
             </section>
 
             <div class="actions"><button class="btn primary" id="btn-save-settings">保存设置</button></div>
+
+            <section class="card">
+              <h3>更新</h3>
+              <label>更新源（可选）
+                <input id="set-update-feed" type="text" placeholder="留空=GitHub 镜像站（gh-proxy.com / gh-proxy.org，失败回退直连）；也可填 JSON 地址：{version, url, notes}" />
+              </label>
+              <div class="actions">
+                <button class="btn small" id="btn-check-update" type="button">检查更新</button>
+                <span id="update-status" class="muted small"></span>
+              </div>
+              <p class="muted small">当前版本 <span id="app-version">—</span>。检查与下载默认走 GitHub 镜像站；下载走系统浏览器。</p>
+            </section>
           </div>
         </section>
       </main>

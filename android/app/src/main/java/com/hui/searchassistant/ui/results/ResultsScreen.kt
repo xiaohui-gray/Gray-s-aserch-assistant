@@ -100,6 +100,8 @@ fun ResultsScreen(
             Spacer(Modifier.width(6.dp))
             BarButton("LLM 评估：${if (settings.llm.filterEnabled) "开" else "关"}", onClick = vm::toggleLlm)
             Spacer(Modifier.width(6.dp))
+            BarButton(if (settings.filterMode == "strict") "严格模式" else "宽松模式", onClick = vm::toggleFilterMode)
+            Spacer(Modifier.width(6.dp))
             BarButton("⚙", onSettings)
         })
 

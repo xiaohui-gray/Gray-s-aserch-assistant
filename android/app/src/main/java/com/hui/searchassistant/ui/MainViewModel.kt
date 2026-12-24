@@ -13,6 +13,9 @@ import com.hui.searchassistant.model.SourceStatus
 import com.hui.searchassistant.search.BuiltinSources
 import com.hui.searchassistant.search.SearchScraper
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,9 +77,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             c.session.intent = IntentCard(q, g.ifBlank { null }, System.currentTimeMillis())
             c.session.ensureStarted(s.budgetMinutes)
             c.settings.addRecent(q)
-            val part = s.activePartitionConfig
+            val parts = s.activePartitionConfigs
+            val keywords = parts.flatMap { it.keywords }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val raw = try {
-                c.scraper.search(BuiltinSources.BILIBILI, q, part?.tids, s.order) { st ->
+                // 网页搜索的 tids 已被 B站 下线（分区筛选维护升级中），这里不再传 tids
+                c.scraper.search(BuiltinSources.BILIBILI, q, null, s.order) { st ->
                     _ui.update { u -> u.copy(progress = listOf(SourceStatus("bilibili", "B站", st))) }
                 }
             } catch (e: SearchScraper.ChallengeException) {
@@ -87,7 +92,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             var items = raw.mapIndexed { i, r -> toSearchItem(r, i) }.distinctBy { it.url }
-            items = FilterEngine.applyKeywords(items, part?.keywords ?: emptyList())
+            // 严格模式：只保留投稿分区属于所选分区的视频（API 按 tids 取 bvid 集合并求交集）
+            if (s.filterMode == "strict") {
+                val tidsList = parts.mapNotNull { it.tids }.distinct()
+                val unlimited = parts.any { it.tids == null }
+                if (tidsList.isNotEmpty() && !unlimited) {
+                    val sets = coroutineScope {
+                        tidsList.map { t -> async { c.videoApi.partitionBvids(q, t, BuiltinSources.DESKTOP_UA) } }.awaitAll()
+                    }
+                    val allowed = sets.flatten().toSet()
+                    items = items.filter { it.source != "bilibili" || (BuiltinSources.bvidOf(it.url)?.let { b -> b in allowed } == true) }
+                }
+            }
+            items = FilterEngine.applyKeywords(items, keywords)
             var llmUsed = false
             if (s.llm.filterEnabled && key.isNotBlank() && items.isNotEmpty()) {
                 _ui.update { it.copy(llmStatus = "running") }
@@ -128,6 +145,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleLlm() {
         viewModelScope.launch {
             c.settings.update { it.copy(llm = it.llm.copy(filterEnabled = !it.llm.filterEnabled)) }
+            if (_ui.value.searched) runSearch()
+        }
+    }
+
+    /** 结果页开关：宽松 / 严格模式切换 */
+    fun toggleFilterMode() {
+        viewModelScope.launch {
+            c.settings.update { it.copy(filterMode = if (it.filterMode == "strict") "loose" else "strict") }
             if (_ui.value.searched) runSearch()
         }
     }

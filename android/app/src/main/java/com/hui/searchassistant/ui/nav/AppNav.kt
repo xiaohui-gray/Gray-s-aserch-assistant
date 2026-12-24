@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,7 +65,7 @@ fun AppNav(vm: MainViewModel) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Bg)) {
+    Surface(Modifier.fillMaxSize(), color = Bg, contentColor = com.hui.searchassistant.ui.theme.Text) {
         NavHost(navController = nav, startDestination = "search") {
             composable("search") {
                 SearchScreen(

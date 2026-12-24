@@ -163,7 +163,9 @@
       report('reportState', {
         currentTime: v.currentTime || 0,
         duration: isFinite(v.duration) ? v.duration : 0,
-        paused: !!v.paused
+        paused: !!v.paused,
+        quality: ((document.querySelector('.gsl-control-btn-quality') || {}).innerText || '').trim().replace(/\s+/g, ' ').slice(0, 12),
+        rate: v.playbackRate || 1
       })
       // 手机版页面默认是"打开App"态，播放器被收起；容器已由 CSS 强制展开，这里补一次自动播放
       if (v.paused && v.readyState >= 2 && !window.__lsAutoPlayTried) {

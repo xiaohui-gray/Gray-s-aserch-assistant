@@ -102,15 +102,21 @@ export interface Settings {
   budgetMinutes: number
   /** 按分区管理的过滤规则（分区含 B站 tids + 关键词标签） */
   partitions: PartitionConfig[]
-  /** 当前搜索用的分区 id */
-  activePartition: string
+  /** 参与搜索的分区（可多选） */
+  activePartitions: string[]
+  /** 过滤模式：strict = 只保留所选 B站 分区；loose = 不限分区，仅用关键词 */
+  filterMode: SearchMode
   /** 搜索结果排序：综合 / 最新 / 最多播放 */
   order: SearchOrder
   /** 问答面板的快捷按钮（用户可自定义） */
   quickActions: QuickAction[]
+  /** 更新源：JSON 地址 {version, url, notes}，留空则用 GitHub Releases API */
+  updateFeed: string
 }
 
 export type SearchOrder = 'totalrank' | 'pubdate' | 'click'
+
+export type SearchMode = 'strict' | 'loose'
 
 export interface PartitionConfig {
   id: string
@@ -135,6 +141,8 @@ export interface AccountStatus {
 
 export interface AppState {
   settings: Settings
+  /** 应用版本号 */
+  version: string
   hasKey: boolean
   keyMasked: string
   accounts: Record<string, AccountStatus>

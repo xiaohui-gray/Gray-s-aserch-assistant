@@ -100,10 +100,21 @@ class SettingsRepository(
                 oldTids == null -> "all"
                 else -> "knowledge"
             }
-            s = s.copy(partitions = Defaults.PARTITIONS.map { it.copy(keywords = kw) }, activePartition = active)
+            val legacyActive = (obj["activePartition"] as? JsonPrimitive)?.contentOrNull
+            s = s.copy(
+                partitions = Defaults.PARTITIONS.map { it.copy(keywords = kw) },
+                activePartitions = listOfNotNull(legacyActive?.takeIf { it.isNotBlank() } ?: active)
+            )
         }
-        if (s.partitions.none { it.id == s.activePartition }) {
-            s = s.copy(activePartition = s.partitions.firstOrNull()?.id ?: "all")
+        // 旧版单选 activePartition → activePartitions
+        if (s.activePartitions.isEmpty()) {
+            val legacy = (obj["activePartition"] as? JsonPrimitive)?.contentOrNull
+            s = s.copy(activePartitions = listOfNotNull(legacy?.takeIf { it.isNotBlank() } ?: s.partitions.firstOrNull()?.id ?: "all"))
+        }
+        val valid = s.partitions.map { it.id }.toSet()
+        val kept = s.activePartitions.filter { it in valid }
+        if (kept.size != s.activePartitions.size) {
+            s = s.copy(activePartitions = kept.ifEmpty { listOf(s.partitions.firstOrNull()?.id ?: "all") })
         }
         // v3：手机版页面强制展开播放器容器 + 自动播放后可用，默认切回手机版（用户仍可手动切桌面版）
         if (s.playerModeVersion < 3) {

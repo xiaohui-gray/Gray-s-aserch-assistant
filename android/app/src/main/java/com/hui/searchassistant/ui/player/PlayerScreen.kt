@@ -2,15 +2,21 @@ package com.hui.searchassistant.ui.player
 
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.app.Activity
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,12 +50,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -101,7 +111,6 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val overrides by vm.overrides.collectAsStateWithLifecycle()
     val meta by vm.meta.collectAsStateWithLifecycle()
-    val state by vm.playerState.collectAsStateWithLifecycle()
     val eplist by vm.eplist.collectAsStateWithLifecycle()
     val fullscreen by vm.fullscreen.collectAsStateWithLifecycle()
     val pageFs by vm.pageFullscreen.collectAsStateWithLifecycle()
@@ -111,28 +120,14 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
     val notice by vm.notice.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val apiKey by vm.apiKey.collectAsStateWithLifecycle()
-    var dragging by remember { mutableStateOf<Float?>(null) }
     val isFullscreen = fullscreen || pageFs
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val mode by vm.mode.collectAsStateWithLifecycle()
     val desktop = mode == "desktop"
     val probe by vm.probe.collectAsStateWithLifecycle()
     val loggedIn by vm.loggedIn.collectAsStateWithLifecycle()
-    var controlsAt by remember { mutableLongStateOf(0L) }
-    var maskUntil by remember { mutableLongStateOf(0L) }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
     val factory = remember { PlayerWebFactory(context) }
     val webView by vm.webView.collectAsStateWithLifecycle()
-
-    // 控制条自动隐藏：播放中 3.5 秒后隐藏；暂停 / 拖动中 / 刚点过则显示
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = System.currentTimeMillis()
-            delay(400)
-        }
-    }
-    val controlsVisible = state.paused || dragging != null || now - controlsAt < 3500
 
     LaunchedEffect(Unit) {
         vm.setBuilder {
@@ -167,6 +162,7 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
 
     // 全屏：沉浸式 + 横屏；退出恢复
     val activity = remember { findActivity(context) }
+    val originalBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
     LaunchedEffect(isFullscreen, activity) {
         activity?.let { a ->
             val w = a.window
@@ -187,6 +183,10 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
                 val w = a.window
                 WindowCompat.getInsetsController(w, w.decorView).show(WindowInsetsCompat.Type.systemBars())
                 a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                // 离开播放页时恢复进入前的亮度
+                val lp = w.attributes
+                lp.screenBrightness = originalBrightness
+                w.attributes = lp
             }
         }
     }
@@ -244,7 +244,8 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
                                 (w.parent as? ViewGroup)?.removeView(w)
                                 w
                             },
-                            update = { it.onResume() },
+                            // 不要在重组时反复 onResume（之前每秒调一次会触发 WebView 反复刷新）
+                            update = {},
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -266,74 +267,14 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            if (isFullscreen) {
-                Row(
-                    Modifier.align(Alignment.TopEnd).padding(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BarButton("← 返回", { vm.pauseVideo(); onBack() })
-                    Spacer(Modifier.width(6.dp))
-                    BarButton("✕ 退出全屏", {
-                        vm.setFullscreen(false)
-                        vm.onPageFullscreen(false)
-                    }, primary = true)
-                }
-            }
-
-            // 自己的播放控制条：不依赖平台页面自己的控件
-            if (!controlsVisible && customView == null && !picking) {
-                // 控制条隐藏后，点一下视频区域把它叫出来
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { controlsAt = System.currentTimeMillis() }
-                )
-            }
-            if (controlsVisible) {
-                val dur = state.duration
-                val maxSec = maxOf(1f, dur.toFloat())
-                Row(
-                    Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BarButton(if (state.paused) "▶ 播放" else "⏸ 暂停", {
-                        controlsAt = System.currentTimeMillis()
-                        if (state.paused) maskUntil = System.currentTimeMillis() + 450
-                        vm.togglePlay()
-                    })
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "${Prompts.formatSec(state.currentTime)} / ${Prompts.formatSec(dur)}",
-                        color = androidx.compose.ui.graphics.Color.White,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Slider(
-                        value = (dragging ?: state.currentTime.toFloat()).coerceIn(0f, maxSec),
-                        onValueChange = { dragging = it },
-                        onValueChangeFinished = {
-                            dragging?.let { vm.seekTo(it.toDouble()) }
-                            dragging = null
-                            controlsAt = System.currentTimeMillis()
-                        },
-                        valueRange = 0f..maxSec,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            // 恢复播放瞬间盖一下黑：模拟器/部分设备上视频 Surface 重建会闪一帧绿色
-            if (now < maskUntil) {
-                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Color.Black))
-            }
+            ControlsLayer(
+                vm = vm,
+                picking = picking,
+                pageCustomView = customView != null,
+                title = meta.title,
+                isFullscreen = isFullscreen,
+                onBack = onBack
+            )
         }
 
         if (!isFullscreen) {
@@ -377,7 +318,7 @@ fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
                 else Modifier.weight(1f).fillMaxWidth()
             ) {
                 EplistModule(vm, eplist)
-                QnaPanel(vm, settings.quickActions, apiKey.isNotBlank(), state, notice)
+                QnaPanel(vm, settings.quickActions, apiKey.isNotBlank(), notice)
             }
         }
     }
@@ -430,18 +371,356 @@ private fun EplistModule(vm: PlayerViewModel, eplist: com.hui.searchassistant.mo
     }
 }
 
+private fun formatRate(r: Double): String = if (r % 1.0 == 0.0) "${r.toInt()}.0" else r.toString()
+
+// 亮度 / 音量（B站 App 同款手势）：左半屏上下滑 = 亮度，右半屏上下滑 = 音量
+private fun readBrightness(activity: Activity?): Float {
+    val v = activity?.window?.attributes?.screenBrightness ?: -1f
+    return if (v < 0f) 0.5f else v.coerceIn(0f, 1f)
+}
+
+private fun setBrightness(activity: Activity?, value: Float) {
+    val a = activity ?: return
+    val lp = a.window.attributes
+    lp.screenBrightness = value.coerceIn(0.02f, 1f)
+    a.window.attributes = lp
+}
+
+private fun readVolume(audio: android.media.AudioManager): Float {
+    val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    return audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / max
+}
+
+private fun setVolume(audio: android.media.AudioManager, ratio: Float) {
+    val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    audio.setStreamVolume(
+        android.media.AudioManager.STREAM_MUSIC,
+        (ratio * max).toInt().coerceIn(0, max),
+        0
+    )
+}
+
+/**
+ * 覆盖在视频上的控制层，按 B站 App 的习惯：
+ *  - 单击显示 / 隐藏控制；双击播放 / 暂停；左右拖动快进快退
+ *  - 播放中 3.5 秒无操作自动隐藏；暂停时一直显示
+ *  - 底部：进度条 + 播放/暂停、时间 …… 清晰度、倍速、全屏
+ *  - 全屏时顶部显示返回 + 标题
+ * 自己收集播放状态，避免整页每秒重组（重组会让 WebView 反复刷新）。
+ */
+@Composable
+private fun BoxScope.ControlsLayer(
+    vm: PlayerViewModel,
+    picking: Boolean,
+    pageCustomView: Boolean,
+    title: String,
+    isFullscreen: Boolean,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val state by vm.playerState.collectAsStateWithLifecycle()
+    val loggedIn by vm.loggedIn.collectAsStateWithLifecycle()
+    val qualities by vm.qualities.collectAsStateWithLifecycle()
+    val activity = remember { findActivity(context) }
+    val audio = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager }
+    var on by remember { mutableStateOf(false) }
+    var touchedAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    var seekPreview by remember { mutableStateOf<Float?>(null) }
+    var speedMenu by remember { mutableStateOf(false) }
+    var qualityMenu by remember { mutableStateOf(false) }
+    var brightness by remember { mutableFloatStateOf(0.5f) }
+    var volume by remember { mutableFloatStateOf(0.5f) }
+    var hud by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var hudAt by remember { mutableLongStateOf(0L) }
+    var lastTapAt by remember { mutableLongStateOf(0L) }
+    var lastTapX by remember { mutableFloatStateOf(0f) }
+    var lastTapY by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(300)
+        }
+    }
+    // 暂停时一直显示控制
+    LaunchedEffect(state.paused) {
+        if (state.paused) {
+            on = true
+            touchedAt = System.currentTimeMillis()
+        }
+    }
+    // 播放中 3.5 秒无操作自动隐藏
+    LaunchedEffect(on, now, state.paused, speedMenu, dragging, seekPreview) {
+        if (on && !state.paused && !speedMenu && dragging == null && seekPreview == null &&
+            now - touchedAt > 3500
+        ) on = false
+    }
+    val show = on || state.paused || dragging != null || seekPreview != null || speedMenu || qualityMenu
+
+    if (!picking && !pageCustomView) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val slop = viewConfiguration.touchSlop
+                        // 0 未定, 1 横滑快进, 2 左半屏亮度, 3 右半屏音量
+                        var mode = 0
+                        var dragged = false
+                        var startSeek = 0f
+                        var acc = 0f
+                        var lastX = down.position.x
+                        var lastY = down.position.y
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                            val st = vm.playerState.value
+                            if (!ch.pressed) {
+                                if (dragged) {
+                                    if (mode == 1) {
+                                        vm.seekTo((startSeek + acc).coerceAtLeast(0f).toDouble())
+                                    }
+                                    seekPreview = null
+                                } else {
+                                    val nowMs = System.currentTimeMillis()
+                                    val isDouble = nowMs - lastTapAt < 320 &&
+                                        kotlin.math.abs(ch.position.x - lastTapX) < 120 &&
+                                        kotlin.math.abs(ch.position.y - lastTapY) < 120
+                                    if (isDouble) {
+                                        vm.togglePlay()
+                                        on = true
+                                        lastTapAt = 0L
+                                    } else {
+                                        lastTapAt = nowMs
+                                        lastTapX = ch.position.x
+                                        lastTapY = ch.position.y
+                                        on = if (st.paused) true else !on
+                                    }
+                                    touchedAt = nowMs
+                                }
+                                break
+                            }
+                            val dx = ch.position.x - down.position.x
+                            val dy = ch.position.y - down.position.y
+                            if (!dragged && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) {
+                                dragged = true
+                                mode = when {
+                                    kotlin.math.abs(dx) > kotlin.math.abs(dy) -> 1
+                                    down.position.x < size.width / 2f -> 2
+                                    else -> 3
+                                }
+                                when (mode) {
+                                    1 -> {
+                                        startSeek = st.currentTime.toFloat()
+                                        acc = 0f
+                                        seekPreview = startSeek
+                                    }
+                                    2 -> brightness = readBrightness(activity)
+                                    3 -> volume = readVolume(audio)
+                                }
+                            }
+                            if (dragged) {
+                                ch.consume()
+                                when (mode) {
+                                    1 -> {
+                                        val dur = st.duration.toFloat()
+                                        if (dur > 0) {
+                                            acc += (ch.position.x - lastX) / size.width * dur
+                                            seekPreview = (startSeek + acc).coerceIn(0f, dur)
+                                        }
+                                    }
+                                    2 -> {
+                                        brightness = (brightness - (ch.position.y - lastY) / size.height).coerceIn(0f, 1f)
+                                        setBrightness(activity, brightness)
+                                        hud = "亮度" to (brightness * 100).toInt()
+                                        hudAt = System.currentTimeMillis()
+                                    }
+                                    3 -> {
+                                        volume = (volume - (ch.position.y - lastY) / size.height).coerceIn(0f, 1f)
+                                        setVolume(audio, volume)
+                                        hud = "音量" to (volume * 100).toInt()
+                                        hudAt = System.currentTimeMillis()
+                                    }
+                                }
+                                touchedAt = System.currentTimeMillis()
+                            }
+                            lastX = ch.position.x
+                            lastY = ch.position.y
+                        }
+                    }
+                }
+        )
+    }
+
+    // 亮度 / 音量调节的居中提示
+    hud?.let { (label, pct) ->
+        if (now - hudAt < 1200) {
+            Column(
+                Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(if (label == "亮度") "☀" else "🔊", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.titleMedium)
+                Text("$label $pct%", color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+
+    if (show && !picking) {
+        if (isFullscreen) {
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BarButton("←", { vm.pauseVideo(); onBack() })
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    title.ifBlank { "播放" },
+                    color = androidx.compose.ui.graphics.Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        // 拖动进度时的预览时间（B站 App 风格）
+        seekPreview?.let { sec ->
+            Text(
+                "${Prompts.formatSec(sec.toDouble())} / ${Prompts.formatSec(state.duration)}",
+                color = androidx.compose.ui.graphics.Color.White,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.6f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        // 底部：进度条 + 一排按钮（布局参照 B站 App：播放 | 时间 …… | 清晰度 | 倍速 | 全屏）
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 10.dp, vertical = 2.dp)
+        ) {
+            val dur = state.duration
+            val maxSec = maxOf(1f, dur.toFloat())
+            val cur = seekPreview ?: dragging ?: state.currentTime.toFloat()
+            Slider(
+                value = cur.coerceIn(0f, maxSec),
+                onValueChange = {
+                    dragging = it
+                    touchedAt = System.currentTimeMillis()
+                },
+                onValueChangeFinished = {
+                    dragging?.let { vm.seekTo(it.toDouble()) }
+                    dragging = null
+                    touchedAt = System.currentTimeMillis()
+                },
+                valueRange = 0f..maxSec,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                BarButton(if (state.paused) "▶" else "❚❚", {
+                    touchedAt = System.currentTimeMillis()
+                    vm.togglePlay()
+                })
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${Prompts.formatSec(cur.toDouble())} / ${Prompts.formatSec(dur)}",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    style = MaterialTheme.typography.labelSmall
+                )
+                Spacer(Modifier.weight(1f))
+                Box {
+                    BarButton("清晰度 ${state.quality.ifBlank { "360P" }}", {
+                        touchedAt = System.currentTimeMillis()
+                        qualityMenu = true
+                        vm.requestQualities()
+                    })
+                    DropdownMenu(expanded = qualityMenu, onDismissRequest = { qualityMenu = false }) {
+                        val opts = qualities.ifEmpty { listOf("q-current" to (state.quality.ifBlank { "360P" })) }
+                        for ((q, label) in opts) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        label.ifBlank { "清晰度 $q" },
+                                        color = if (q == "q-current" || label.startsWith(state.quality.ifBlank { "360P" })) Accent
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    qualityMenu = false
+                                    if (q != "q-current") {
+                                        if (!loggedIn) {
+                                            android.widget.Toast.makeText(
+                                                context, "未登录：清晰度可能受限，登录后可切换更高清晰度",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                        vm.selectQuality(q)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                Box {
+                    BarButton("${formatRate(state.rate)}x", {
+                        touchedAt = System.currentTimeMillis()
+                        speedMenu = true
+                    })
+                    DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                        for (r in listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (r == 1.0) "1.0x 正常" else "${formatRate(r)}x",
+                                        color = if (kotlin.math.abs(state.rate - r) < 0.01) Accent else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    speedMenu = false
+                                    vm.setSpeed(r)
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                BarButton(if (isFullscreen) "退出全屏" else "全屏", {
+                    touchedAt = System.currentTimeMillis()
+                    if (isFullscreen) vm.exitFullscreenAll() else vm.setFullscreen(true)
+                })
+            }
+        }
+    }
+}
+
 /** 边看边问：快捷按钮 + 消息流 + 输入 */
 @Composable
 private fun QnaPanel(
     vm: PlayerViewModel,
     actions: List<QuickAction>,
     hasKey: Boolean,
-    state: com.hui.searchassistant.model.PlayerState,
     notice: String?
 ) {
     val messages by vm.messages.collectAsStateWithLifecycle()
     val input by vm.input.collectAsStateWithLifecycle()
     val streaming by vm.streaming.collectAsStateWithLifecycle()
+    val state by vm.playerState.collectAsStateWithLifecycle()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(messages.size, messages.lastOrNull()?.content?.length) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)

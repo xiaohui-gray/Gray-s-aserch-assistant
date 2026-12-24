@@ -29,8 +29,10 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   budgetMinutes: 30,
   partitions: structuredClone(DEFAULT_PARTITIONS),
-  activePartition: 'knowledge',
+  activePartitions: ['knowledge'],
+  filterMode: 'loose',
   order: 'totalrank',
+  updateFeed: '',
   quickActions: [
     { label: '问画面', prompt: '请读出画面中的文字（板书、PPT、字幕），并用两三句话解释这段内容在讲什么。', mode: 'image' },
     { label: '解释这个概念', prompt: '解释一下这个概念：', mode: 'insert' },
@@ -84,26 +86,37 @@ export class Store {
     try {
       if (!fs.existsSync(this.file)) return base
       const j = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<Persisted>
-      const s = (j.settings ?? {}) as Partial<Settings> & { blacklist?: string[]; tids?: Record<string, number | null> }
+      const s = (j.settings ?? {}) as Partial<Settings> & {
+        blacklist?: string[]
+        tids?: Record<string, number | null>
+        activePartition?: string
+      }
       // 兼容旧版：旧的 blacklist / tids 迁移成分区结构
       let partitions: PartitionConfig[] | undefined = Array.isArray(s.partitions) ? s.partitions : undefined
-      let activePartition = typeof s.activePartition === 'string' ? s.activePartition : ''
+      let active: string[] = Array.isArray(s.activePartitions)
+        ? s.activePartitions.filter((x): x is string => typeof x === 'string')
+        : []
       if (!partitions) {
         const kws = Array.isArray(s.blacklist) && s.blacklist.length ? s.blacklist : [...DEFAULT_BLACKLIST]
         partitions = DEFAULT_PARTITIONS.map((p) => ({ ...p, keywords: [...kws] }))
         const oldTids = s.tids?.bilibili
-        activePartition = oldTids === 188 ? 'tech' : oldTids === 36 ? 'knowledge' : oldTids == null ? 'all' : 'knowledge'
+        const only = oldTids === 188 ? 'tech' : oldTids === 36 ? 'knowledge' : oldTids == null ? 'all' : 'knowledge'
+        active = [only]
       }
-      if (!partitions.some((p) => p.id === activePartition)) activePartition = partitions[0]?.id ?? 'all'
+      if (!active.length) active = [typeof s.activePartition === 'string' && s.activePartition ? s.activePartition : partitions[0]?.id ?? 'all']
+      active = active.filter((id) => partitions!.some((p) => p.id === id))
+      if (!active.length) active = [partitions[0]?.id ?? 'all']
       return {
         settings: {
           ...base.settings,
           llm: { ...base.settings.llm, ...(s.llm ?? {}) },
           budgetMinutes: typeof s.budgetMinutes === 'number' ? s.budgetMinutes : base.settings.budgetMinutes,
           partitions,
-          activePartition,
+          activePartitions: active,
+          filterMode: s.filterMode === 'strict' ? 'strict' : 'loose',
           order: (s.order as SearchOrder) ?? base.settings.order,
-          quickActions: Array.isArray(s.quickActions) ? s.quickActions : base.settings.quickActions
+          quickActions: Array.isArray(s.quickActions) ? s.quickActions : base.settings.quickActions,
+          updateFeed: typeof s.updateFeed === 'string' ? s.updateFeed : ''
         },
         sources: mergeSources(j.sources),
         overrides: j.overrides ?? {},
@@ -166,9 +179,11 @@ export class Store {
       llm: { ...cur.llm, ...(patch.llm ?? {}) },
       budgetMinutes: patch.budgetMinutes ?? cur.budgetMinutes,
       partitions: Array.isArray(patch.partitions) ? patch.partitions : cur.partitions,
-      activePartition: patch.activePartition ?? cur.activePartition,
+      activePartitions: Array.isArray(patch.activePartitions) ? patch.activePartitions : cur.activePartitions,
+      filterMode: patch.filterMode ?? cur.filterMode,
       order: patch.order ?? cur.order,
-      quickActions: Array.isArray(patch.quickActions) ? patch.quickActions : cur.quickActions
+      quickActions: Array.isArray(patch.quickActions) ? patch.quickActions : cur.quickActions,
+      updateFeed: typeof patch.updateFeed === 'string' ? patch.updateFeed : cur.updateFeed
     }
     this.save()
   }

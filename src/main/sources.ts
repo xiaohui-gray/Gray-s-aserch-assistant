@@ -1,4 +1,4 @@
-import { app, session, WebContentsView } from 'electron'
+import { app, net, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
 import type { PageMode, SelectorGuess, SourceConfig, ViewEvent } from '../shared/types'
 import { buildEntryUrl, hostPatternOf } from '../shared/sources'
@@ -144,6 +144,33 @@ export class SourceManager {
       }
     }
     return ses
+  }
+
+  /**
+   * 按 B站 投稿分区（tids）过滤出候选 bvid 集合。
+   * 网页搜索的 tids 参数已被 B站 下线（“分区筛选维护升级中”），改用搜索 API；
+   * API 一次只接受一个 tids，多个分区时逐分区取并集。
+   */
+  async bvidSet(src: SourceConfig, keyword: string, tids: number, pages = 2): Promise<Set<string>> {
+    const ses = this.sessionFor(src)
+    const out = new Set<string>()
+    for (let p = 1; p <= pages; p++) {
+      const u =
+        'https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=' +
+        encodeURIComponent(keyword) +
+        `&tids=${tids}&page=${p}`
+      try {
+        const r = await ses.fetch(u, {
+          headers: { Referer: 'https://search.bilibili.com/', 'User-Agent': chromeUA() }
+        })
+        if (!r.ok) continue
+        const j = (await r.json()) as { data?: { result?: { bvid?: string }[] } }
+        for (const it of j.data?.result ?? []) if (it.bvid) out.add(it.bvid)
+      } catch {
+        // 单页失败不影响其余页
+      }
+    }
+    return out
   }
 
   ensure(src: SourceConfig): SourceView {

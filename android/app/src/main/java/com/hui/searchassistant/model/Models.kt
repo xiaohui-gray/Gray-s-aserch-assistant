@@ -57,7 +57,12 @@ data class Settings(
     val llm: LlmSettings = LlmSettings(),
     val budgetMinutes: Int = 30,
     val partitions: List<PartitionConfig> = Defaults.PARTITIONS,
-    val activePartition: String = Defaults.ACTIVE_PARTITION,
+    /** 参与搜索的分区（可多选） */
+    val activePartitions: List<String> = listOf(Defaults.ACTIVE_PARTITION),
+    /** 过滤模式：strict = 只保留所选 B站 分区；loose = 不限分区，只用关键词 */
+    val filterMode: String = "loose",
+    /** 更新源：JSON 地址 {version, url, notes}，留空则用 GitHub Releases API */
+    val updateFeed: String = "",
     /** totalrank | pubdate | click */
     val order: String = "totalrank",
     val quickActions: List<QuickAction> = Defaults.QUICK_ACTIONS,
@@ -66,8 +71,8 @@ data class Settings(
     /** 播放页模式迁移版本号；<3 的旧配置会在读取时切到手机版 */
     val playerModeVersion: Int = 0
 ) {
-    val activePartitionConfig: PartitionConfig?
-        get() = partitions.find { it.id == activePartition } ?: partitions.firstOrNull()
+    val activePartitionConfigs: List<PartitionConfig>
+        get() = partitions.filter { activePartitions.contains(it.id) }.ifEmpty { partitions.take(1) }
 }
 
 /** 注入脚本从搜索页抽出的原始条目 */
@@ -129,7 +134,11 @@ data class VideoMeta(
 data class PlayerState(
     val currentTime: Double = 0.0,
     val duration: Double = 0.0,
-    val paused: Boolean = true
+    val paused: Boolean = true,
+    /** 页面显示 / 实际生效的清晰度文案，如 360P */
+    val quality: String = "",
+    /** 播放倍速 */
+    val rate: Double = 1.0
 )
 
 data class ChatMessage(

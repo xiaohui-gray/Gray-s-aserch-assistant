@@ -68,7 +68,8 @@ const S = {
   lastGoal: '',
   order: 'totalrank' as SearchOrder,
   partsDraft: [] as PartitionConfig[],
-  activePartDraft: ''
+  activePartsDraft: [] as string[],
+  filterModeDraft: 'loose' as 'strict' | 'loose'
 }
 
 // ---------- 页面切换 ----------
@@ -270,6 +271,16 @@ function updateLlmBtn(): void {
   btn.classList.toggle('primary', on)
 }
 
+function updateModeBtn(): void {
+  const mode = S.state?.settings.filterMode === 'strict' ? 'strict' : 'loose'
+  const btn = $('#results-mode')
+  btn.textContent = mode === 'strict' ? '严格模式' : '宽松模式'
+  btn.title =
+    mode === 'strict'
+      ? '严格模式：只保留所选 B站 分区的视频'
+      : '宽松模式：不限 B站 分区，只用关键词降权过滤'
+}
+
 async function rerunSearch(): Promise<void> {
   input('#search-input').value = S.lastQuery
   input('#search-goal').value = S.lastGoal
@@ -289,6 +300,41 @@ $('#results-llm').addEventListener('click', async () => {
   if (S.state) S.state.settings.llm.filterEnabled = next
   updateLlmBtn()
   await rerunSearch()
+})
+
+$('#results-mode').addEventListener('click', async () => {
+  const cur = S.state?.settings.filterMode === 'strict' ? 'strict' : 'loose'
+  const next = cur === 'strict' ? 'loose' : 'strict'
+  await invoke('settings:update', { filterMode: next })
+  if (S.state) S.state.settings.filterMode = next
+  updateModeBtn()
+  await rerunSearch()
+})
+
+$('#btn-check-update').addEventListener('click', async () => {
+  const st = $('#update-status')
+  st.textContent = '检查中…'
+  const r = await invoke<{
+    current: string
+    latest?: string
+    url?: string
+    notes?: string
+    hasUpdate?: boolean
+    error?: string
+  }>('update:check')
+  if (r.error) {
+    st.textContent = '检查失败：' + r.error
+    return
+  }
+  if (!r.hasUpdate) {
+    st.textContent = `已是最新版（${r.current}）`
+    return
+  }
+  st.textContent = `发现新版本 ${r.latest}`
+  const ok = confirm(
+    `发现新版本 ${r.latest}（当前 ${r.current}）\n\n${(r.notes || '').slice(0, 500)}\n\n点击“确定”打开下载页`
+  )
+  if (ok && r.url) await invoke('update:open', r.url)
 })
 
 window.ls.on('search:progress', (p) => {
@@ -836,12 +882,20 @@ function fillSettingsForm(): void {
   input('#set-filter').checked = st.settings.llm.filterEnabled
   $('#key-status').textContent = st.hasKey ? `已保存 ${st.keyMasked}` : '未配置'
   input('#set-budget').value = String(st.settings.budgetMinutes)
+  input('#set-update-feed').value = st.settings.updateFeed ?? ''
+  $('#app-version').textContent = st.version || '—'
   S.partsDraft = st.settings.partitions.map((p) => ({ ...p, keywords: [...p.keywords] }))
-  S.activePartDraft = st.settings.activePartition
+  S.activePartsDraft = [...(st.settings.activePartitions ?? [])]
+  S.filterModeDraft = st.settings.filterMode === 'strict' ? 'strict' : 'loose'
+  ;($('#set-mode') as HTMLSelectElement).value = S.filterModeDraft
+  ;($('#set-mode') as HTMLSelectElement).onchange = () => {
+    S.filterModeDraft = ($('#set-mode') as HTMLSelectElement).value === 'strict' ? 'strict' : 'loose'
+  }
   renderPartitions()
   S.order = st.settings.order
   ;($('#results-order') as HTMLSelectElement).value = st.settings.order
   updateLlmBtn()
+  updateModeBtn()
   renderSourcesList()
   renderQuickSettings()
   renderAccounts()
@@ -849,18 +903,6 @@ function fillSettingsForm(): void {
 
 /** 设置页：分区过滤（每个分区有 tids + 关键词标签） */
 function renderPartitions(): void {
-  const sel = $('#set-active-partition') as HTMLSelectElement
-  sel.innerHTML = ''
-  for (const p of S.partsDraft) {
-    const o = document.createElement('option')
-    o.value = p.id
-    o.textContent = p.name || p.id
-    sel.append(o)
-  }
-  sel.value = S.activePartDraft
-  sel.onchange = () => {
-    S.activePartDraft = sel.value
-  }
   const list = $('#partition-list')
   list.innerHTML = ''
   for (const p of S.partsDraft) {
@@ -868,14 +910,32 @@ function renderPartitions(): void {
     row.className = 'partition-row'
     const head = document.createElement('div')
     head.className = 'partition-head'
+    const active = document.createElement('label')
+    active.className = 'part-active'
+    active.title = '参与搜索'
+    const cb = document.createElement('input')
+    cb.type = 'checkbox'
+    cb.checked = S.activePartsDraft.includes(p.id)
+    cb.onchange = () => {
+      if (cb.checked) {
+        if (!S.activePartsDraft.includes(p.id)) S.activePartsDraft.push(p.id)
+      } else {
+        S.activePartsDraft = S.activePartsDraft.filter((id) => id !== p.id)
+        if (!S.activePartsDraft.length) {
+          S.activePartsDraft = [p.id]
+          cb.checked = true
+          toast('至少保留一个参与搜索的分区')
+          return
+        }
+      }
+    }
+    active.append(cb, document.createTextNode(' 参与'))
     const name = document.createElement('input')
     name.className = 'part-name'
     name.placeholder = '分区名称'
     name.value = p.name
     name.oninput = () => {
       p.name = name.value
-      const opt = Array.from(sel.options).find((o) => o.value === p.id)
-      if (opt) opt.textContent = p.name || p.id
     }
     const tids = document.createElement('input')
     tids.className = 'part-tids'
@@ -895,10 +955,11 @@ function renderPartitions(): void {
         return
       }
       S.partsDraft = S.partsDraft.filter((x) => x.id !== p.id)
-      if (S.activePartDraft === p.id) S.activePartDraft = S.partsDraft[0].id
+      S.activePartsDraft = S.activePartsDraft.filter((id) => id !== p.id)
+      if (!S.activePartsDraft.length) S.activePartsDraft = [S.partsDraft[0].id]
       renderPartitions()
     }
-    head.append(name, tids, del)
+    head.append(active, name, tids, del)
     const tags = document.createElement('div')
     tags.className = 'tag-list'
     for (const k of p.keywords) {
@@ -947,7 +1008,7 @@ function renderPartitions(): void {
 $('#partition-add').addEventListener('click', () => {
   const id = `p-${Date.now().toString(36)}`
   S.partsDraft.push({ id, name: '新分区', tids: null, keywords: ['游戏', '鬼畜', '搞笑'] })
-  S.activePartDraft = id
+  S.activePartsDraft = [id]
   renderPartitions()
 })
 
@@ -1156,7 +1217,9 @@ $('#btn-save-settings').addEventListener('click', async () => {
     budgetMinutes: budget,
     order: S.order,
     partitions: S.partsDraft,
-    activePartition: S.activePartDraft,
+    activePartitions: S.activePartsDraft,
+    filterMode: S.filterModeDraft,
+    updateFeed: input('#set-update-feed').value.trim(),
     quickActions
   })
   S.guard = await invoke<GuardState>('guard:state')

@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -63,7 +65,30 @@ fun SettingsScreen(onBack: () -> Unit, onLogin: () -> Unit) {
     val status by vm.status.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val loggedIn by vm.loggedIn.collectAsStateWithLifecycle()
+    val updatePrompt by vm.updatePrompt.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val d = draft
+
+    updatePrompt?.let { (ver, url) ->
+        AlertDialog(
+            onDismissRequest = { vm.clearUpdatePrompt() },
+            title = { Text("发现新版本 $ver") },
+            text = { Text("当前 ${com.hui.searchassistant.BuildConfig.VERSION_NAME}，点击“打开下载页”用浏览器下载 APK 后安装。") },
+            confirmButton = {
+                BarButton("打开下载页", {
+                    if (url.isNotBlank()) {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                            )
+                        }
+                    }
+                    vm.clearUpdatePrompt()
+                }, primary = true)
+            },
+            dismissButton = { BarButton("稍后", { vm.clearUpdatePrompt() }) }
+        )
+    }
 
     Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
         TopBar(title = "设置", onBack = onBack, trailing = {
@@ -111,28 +136,52 @@ fun SettingsScreen(onBack: () -> Unit, onLogin: () -> Unit) {
 
             // ---------- 过滤与守卫 ----------
             item {
-                SectionCard("过滤与守卫", "每个分区有自己的 B站 tids 和关键词；命中关键词的视频大幅降权，LLM 关闭时命中 2 个以上才隐藏") {
+                SectionCard(
+                    "过滤与守卫",
+                    "宽松模式：不限 B站 分区，只用所选分区的关键词降权；严格模式：只保留所选 B站 分区（按投稿分区，API 核对）"
+                ) {
                     Field("时间预算（分钟）", d.budgetMinutes.toString(), number = true) { v ->
                         v.toIntOrNull()?.let { m -> vm.edit { it.copy(budgetMinutes = m.coerceIn(5, 240)) } }
                     }
                     Dropdown(
-                        label = "当前搜索分区",
-                        value = d.activePartition,
-                        options = d.partitions.map { it.id to it.name },
-                        onSelect = { id -> vm.edit { it.copy(activePartition = id) } }
+                        label = "过滤模式",
+                        value = d.filterMode,
+                        options = listOf("loose" to "宽松模式（不限分区）", "strict" to "严格模式（只搜所选分区）"),
+                        onSelect = { m -> vm.setFilterMode(m) }
+                    )
+                    Text(
+                        "勾选下方参与搜索的分区（可多选）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                     Spacer(Modifier.padding(top = 6.dp))
                     for (p in d.partitions) {
                         PartitionEditor(
                             p = p,
-                            selected = p.id == d.activePartition,
+                            selected = d.activePartitions.contains(p.id),
                             onChange = { np -> vm.updatePartition(p.id) { np } },
-                            onSelect = { vm.edit { it.copy(activePartition = p.id) } },
+                            onSelect = { vm.togglePartition(p.id) },
                             onDelete = { vm.removePartition(p.id) }
                         )
                         Spacer(Modifier.padding(top = 8.dp))
                     }
                     BarButton("＋ 新建分区", vm::addPartition)
+                }
+            }
+
+            // ---------- 快捷按钮 ----------
+            item {
+                SectionCard(
+                    "更新",
+                    "默认走 GitHub 镜像站（gh-proxy.com，失败自动换 gh-proxy.org / 直连）；仍可用“更新源”填任意可访问的 JSON 地址（格式：{version, url, notes}）"
+                ) {
+                    Field("更新源（可选）", d.updateFeed) { v -> vm.edit { it.copy(updateFeed = v) } }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BarButton("检查更新", vm::checkUpdate, enabled = !busy)
+                        Spacer(Modifier.width(8.dp))
+                        Text(status, style = MaterialTheme.typography.bodySmall, color = Muted, maxLines = 2)
+                    }
                 }
             }
 
@@ -298,14 +347,11 @@ private fun PartitionEditor(
             BarButton("删除", onDelete)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = selected, onCheckedChange = { onSelect() })
             Text(
-                if (selected) "当前搜索分区" else "设为当前",
+                "参与搜索（可多选）",
                 color = if (selected) Accent else Muted,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(enabled = !selected, onClick = onSelect)
-                    .padding(vertical = 4.dp, horizontal = 4.dp)
+                style = MaterialTheme.typography.bodySmall
             )
         }
         Row(

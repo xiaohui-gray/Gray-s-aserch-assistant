@@ -28,10 +28,16 @@
       if (!vw || !vh) return
       var h = Math.min(vh, vw * 0.5625)
       var top = Math.max(0, (vh - h) / 2)
+      var hpx = h + 'px'
+      var tpx = top + 'px'
+      // 值没变就不要反复写 CSS 变量（每次都写会触发样式重算 / 重绘）
+      if (window.__lsFitH === hpx && window.__lsFitT === tpx) return
       var r = document.documentElement && document.documentElement.style
       if (!r) return
-      r.setProperty('--ls-player-h', h + 'px')
-      r.setProperty('--ls-player-top', top + 'px')
+      window.__lsFitH = hpx
+      window.__lsFitT = tpx
+      r.setProperty('--ls-player-h', hpx)
+      r.setProperty('--ls-player-top', tpx)
     } catch (e) {}
   }
   window.__lsFit = fit

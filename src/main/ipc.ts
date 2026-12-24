@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { app, ipcMain, net, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import type {
   AccountStatus,
@@ -69,6 +69,7 @@ export function registerIpc(ctx: AppCtx): void {
     }
     return {
       settings: store.data.settings,
+      version: app.getVersion(),
       hasKey: !!store.getApiKey(),
       keyMasked: store.maskKey(),
       accounts,
@@ -84,6 +85,91 @@ export function registerIpc(ctx: AppCtx): void {
 
   ipcMain.handle('recent:list', (): string[] => store.data.recent)
 
+  // ---------- 更新：默认 GitHub Releases API，可在设置里换成任意可访问的 JSON 源 ----------
+
+  const parseVer = (v: string): number[] =>
+    String(v).replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0).slice(0, 3)
+  const isNewer = (latest: string, current: string): boolean => {
+    const a = parseVer(latest)
+    const b = parseVer(current)
+    for (let i = 0; i < 3; i++) {
+      const x = a[i] ?? 0
+      const y = b[i] ?? 0
+      if (x !== y) return x > y
+    }
+    return false
+  }
+
+  ipcMain.handle('update:check', async () => {
+    const current = app.getVersion()
+    const feed = (store.data.settings.updateFeed || '').trim()
+    try {
+      let latest = ''
+      let url = ''
+      let notes = ''
+      if (feed) {
+        const r = await net.fetch(feed, { headers: { Accept: 'application/json' } })
+        if (!r.ok) return { current, error: `更新源返回 ${r.status}` }
+        const j = (await r.json()) as { version?: string; url?: string; notes?: string }
+        latest = String(j.version ?? '').replace(/^v/i, '')
+        url = String(j.url ?? '')
+        notes = String(j.notes ?? '')
+      } else {
+        // 默认走 GitHub 镜像站（国内可访问），失败再回退直连
+        const apiPath = 'https://api.github.com/repos/xiaohui-gray/Gray-s-aserch-assistant/releases/latest'
+        const bases = [
+          'https://gh-proxy.com/',
+          'https://gh-proxy.org/',
+          ''
+        ]
+        type Rel = {
+          tag_name?: string
+          body?: string
+          html_url?: string
+          assets?: { name: string; browser_download_url: string }[]
+        }
+        let j: Rel | null = null
+        let mirror = ''
+        let lastErr = ''
+        for (const base of bases) {
+          try {
+            const r = await net.fetch(base + apiPath, {
+              headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'hui-search-assistant' }
+            })
+            if (!r.ok) {
+              lastErr = `HTTP ${r.status}`
+              continue
+            }
+            j = (await r.json()) as Rel
+            mirror = base
+            break
+          } catch (e) {
+            lastErr = (e as Error).message
+          }
+        }
+        if (!j) return { current, error: `更新检查失败：${lastErr}（可在设置里填写更新源）` }
+        latest = String(j.tag_name ?? '').replace(/^v/i, '')
+        notes = String(j.body ?? '').slice(0, 1200)
+        const assets = j.assets ?? []
+        const a =
+          assets.find((x) => /setup.*\.exe$/i.test(x.name)) ||
+          assets.find((x) => /\.exe$/i.test(x.name)) ||
+          assets.find((x) => /\.zip$/i.test(x.name))
+        const direct = a?.browser_download_url ?? String(j.html_url ?? '')
+        // 镜像代理下载（只代理 github.com 的地址）
+        url = mirror && /^https:\/\/(github\.com|raw\.githubusercontent\.com)\//i.test(direct) ? mirror + direct : direct
+      }
+      return { current, latest, url, notes, hasUpdate: !!latest && isNewer(latest, current) }
+    } catch (err) {
+      return { current, error: (err as Error).message }
+    }
+  })
+
+  ipcMain.handle('update:open', async (_e, url: string) => {
+    await shell.openExternal(String(url))
+    return true
+  })
+
   // ---------- 搜索：隐藏抓取 → L2 折叠 → [L3 打分] ----------
 
   ipcMain.handle(
@@ -95,8 +181,8 @@ export function registerIpc(ctx: AppCtx): void {
       ctx.intent = { query: q, goal: goal?.trim() || undefined, createdAt: Date.now() }
       if (!guard.state().active) guard.start(store.data.settings.budgetMinutes)
       const settings = store.data.settings
-      const part = settings.partitions.find((p) => p.id === settings.activePartition) ?? settings.partitions[0]
-      const tids = part?.tids ?? null
+      const parts = settings.partitions.filter((p) => (settings.activePartitions ?? []).includes(p.id))
+      const activeParts = parts.length ? parts : settings.partitions.slice(0, 1)
       const sortOrder: SearchOrder = order ?? settings.order
       const enabled = store.data.sources.filter((s) => s.enabled)
       ctx.send('search:progress', { source: '*', status: 'start', total: enabled.length })
@@ -106,7 +192,7 @@ export function registerIpc(ctx: AppCtx): void {
           const prog = (status: string, extra: Record<string, unknown> = {}) =>
             ctx.send('search:progress', { source: src.id, status, ...extra })
           try {
-            const r = await sources.search(src, q, tids, sortOrder)
+            const r = await sources.search(src, q, null, sortOrder)
             prog(r.challenge ? 'challenge' : r.items.length ? 'done' : 'empty', { count: r.items.length })
             return { src, items: r.items, challenge: r.challenge, error: r.error }
           } catch (err) {
@@ -127,8 +213,28 @@ export function registerIpc(ctx: AppCtx): void {
       const seen = new Set<string>()
       items = items.filter((it) => (seen.has(it.url) ? false : (seen.add(it.url), true)))
 
+      // 严格模式：只保留投稿分区属于所选分区的视频（网页搜索的 tids 已被 B站 下线，改用搜索 API 取 bvid 集合求交集）
+      if (settings.filterMode === 'strict') {
+        const tidsList = Array.from(
+          new Set(activeParts.map((p) => p.tids).filter((t): t is number => typeof t === 'number'))
+        )
+        const unlimited = activeParts.some((p) => p.tids == null)
+        if (tidsList.length && !unlimited) {
+          const bili = enabled.find((s) => s.id === 'bilibili')
+          ctx.send('search:progress', { source: 'partition', status: 'running' })
+          if (bili) {
+            const sets = await Promise.all(tidsList.map((t) => sources.bvidSet(bili, q, t)))
+            const allowed = new Set<string>()
+            sets.forEach((s) => s.forEach((b) => allowed.add(b)))
+            const bv = (url: string): string => (url.match(/BV[0-9A-Za-z]{10}/) ?? [''])[0]
+            items = items.filter((it) => it.source !== 'bilibili' || allowed.has(bv(it.url)))
+            ctx.send('search:progress', { source: 'partition', status: 'done', count: items.length })
+          }
+        }
+      }
+
       // L2：关键词降权（命中一个 -45 权重，排到后面；不直接隐藏）
-      const kws = (part?.keywords ?? []).map((k) => k.trim()).filter(Boolean)
+      const kws = Array.from(new Set(activeParts.flatMap((p) => p.keywords).map((k) => k.trim()).filter(Boolean)))
       for (const it of items) {
         const hay = `${it.title} ${it.author ?? ''}`
         const hits = kws.filter((k) => hay.includes(k))

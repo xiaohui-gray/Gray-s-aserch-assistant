@@ -34,7 +34,7 @@ fun ChallengeScreen(vm: MainViewModel, onDone: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val appSettings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val url = BuiltinSources.buildEntryUrl(BuiltinSources.BILIBILI, ui.query, appSettings.activePartitionConfig?.tids, appSettings.order)
+        val url = BuiltinSources.buildEntryUrl(BuiltinSources.BILIBILI, ui.query, null, appSettings.order)
     val webView = remember {
         WebView(context).apply {
             val cfg = settings

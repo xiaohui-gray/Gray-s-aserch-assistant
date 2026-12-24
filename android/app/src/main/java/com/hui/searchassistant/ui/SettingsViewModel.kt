@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hui.searchassistant.appContainer
+import com.hui.searchassistant.BuildConfig
 import com.hui.searchassistant.model.Defaults
 import com.hui.searchassistant.model.LlmSettings
 import com.hui.searchassistant.model.PartitionConfig
@@ -15,6 +16,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /** 设置页：编辑一份草稿，保存时整体写回 */
 class SettingsViewModel(app: Application) : AndroidViewModel(app) {
@@ -33,6 +41,10 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
     private val _loggedIn = MutableStateFlow<Boolean?>(null)
     val loggedIn: StateFlow<Boolean?> = _loggedIn.asStateFlow()
+    private val _updatePrompt = MutableStateFlow<Pair<String, String>?>(null)
+    /** 发现新版本时：(版本号, 下载地址) */
+    val updatePrompt: StateFlow<Pair<String, String>?> = _updatePrompt.asStateFlow()
+    private val http = OkHttpClient()
 
     init {
         viewModelScope.launch {
@@ -119,6 +131,89 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun clearUpdatePrompt() {
+        _updatePrompt.value = null
+    }
+
+    /** 检查更新：默认 GitHub Releases API，可在“更新源”里换成任意可访问的 JSON {version,url,notes} */
+    fun checkUpdate() {
+        val feed = _draft.value?.updateFeed?.trim().orEmpty()
+        _busy.value = true
+        _status.value = "正在检查更新…"
+        viewModelScope.launch {
+            try {
+                val ua = BuiltinSources.DESKTOP_UA
+                var latest: String
+                var dl: String
+                if (feed.isNotEmpty()) {
+                    val body = fetchBody(feed, ua, false)
+                    val j = Json.parseToJsonElement(body).jsonObject
+                    latest = j["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    dl = j["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                } else {
+                    // 默认走 GitHub 镜像站（国内可访问），都失败再回退直连
+                    val apiPath = "https://api.github.com/repos/xiaohui-gray/Gray-s-aserch-assistant/releases/latest"
+                    val bases = listOf("https://gh-proxy.com/", "https://gh-proxy.org/", "")
+                    var body = ""
+                    var mirror = ""
+                    var lastErr: Exception? = null
+                    for (base in bases) {
+                        try {
+                            body = fetchBody(base + apiPath, ua, true)
+                            if (body.isNotBlank()) {
+                                mirror = base
+                                break
+                            }
+                        } catch (e: Exception) {
+                            lastErr = e
+                        }
+                    }
+                    if (body.isBlank()) throw lastErr ?: IllegalStateException("网络错误")
+                    val j = Json.parseToJsonElement(body).jsonObject
+                    latest = j["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty().removePrefix("v")
+                    val apk = runCatching {
+                        j["assets"]?.jsonArray?.firstOrNull { e ->
+                            e.jsonObject["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk") == true
+                        }?.jsonObject?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    val direct = apk ?: j["html_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    dl = if (mirror.isNotEmpty() && direct.startsWith("https://github.com/")) mirror + direct else direct
+                }
+                latest = latest.removePrefix("v").trim()
+                val cur = BuildConfig.VERSION_NAME
+                if (latest.isNotEmpty() && newer(latest, cur)) {
+                    _status.value = "发现新版本 $latest（当前 $cur）"
+                    _updatePrompt.value = latest to dl
+                } else {
+                    _status.value = if (latest.isEmpty()) "更新源返回内容无法解析" else "已是最新版（$cur）"
+                }
+            } catch (e: Exception) {
+                _status.value = "检查失败：${e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName}（可在“更新源”填国内地址）"
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    private fun fetchBody(url: String, ua: String, githubAccept: Boolean): String {
+        val req = Request.Builder().url(url)
+            .header("Accept", if (githubAccept) "application/vnd.github+json" else "application/json")
+            .header("User-Agent", ua)
+            .build()
+        return http.newCall(req).execute().use { it.body?.string().orEmpty() }
+    }
+
+    private fun newer(latest: String, current: String): Boolean {
+        val a = latest.split('.').map { it.toIntOrNull() ?: 0 }
+        val b = current.split('.').map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until 3) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
     fun logout() {
         viewModelScope.launch {
             runCatching { android.webkit.CookieManager.getInstance().removeAllCookies(null) }
@@ -133,7 +228,7 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
             val id = "p-${System.currentTimeMillis().toString(36)}"
             s.copy(
                 partitions = s.partitions + PartitionConfig(id, "新分区", null, Defaults.BLACKLIST.take(3)),
-                activePartition = id
+                activePartitions = s.activePartitions + id
             )
         }
     }
@@ -143,9 +238,27 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
             if (s.partitions.size <= 1) s
             else {
                 val parts = s.partitions.filter { it.id != id }
-                s.copy(partitions = parts, activePartition = if (s.activePartition == id) parts.first().id else s.activePartition)
+                val act = s.activePartitions.filter { it != id }.ifEmpty { listOf(parts.first().id) }
+                s.copy(partitions = parts, activePartitions = act)
             }
         }
+    }
+
+    /** 勾选 / 取消参与搜索的分区（至少保留一个） */
+    fun togglePartition(id: String) {
+        edit { s ->
+            val cur = s.activePartitions
+            if (id in cur) {
+                val next = cur.filter { it != id }
+                if (next.isEmpty()) s else s.copy(activePartitions = next)
+            } else {
+                s.copy(activePartitions = cur + id)
+            }
+        }
+    }
+
+    fun setFilterMode(mode: String) {
+        edit { s -> s.copy(filterMode = if (mode == "strict") "strict" else "loose") }
     }
 
     fun updatePartition(id: String, transform: (PartitionConfig) -> PartitionConfig) {

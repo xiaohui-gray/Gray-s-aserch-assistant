@@ -92,7 +92,7 @@ fun SearchScreen(
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "分区：${settings.activePartitionConfig?.name ?: "不限"}",
+                "分区：${settings.activePartitionConfigs.joinToString("/") { it.name.ifBlank { it.id } }} · ${if (settings.filterMode == "strict") "严格模式" else "宽松模式"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted
                 )

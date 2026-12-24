@@ -13,6 +13,8 @@ const ALLOWED = [
   'feedback:',
   'picker:',
   'recent:'
+  ,
+  'update:'
 ]
 
 const isAllowed = (channel: string): boolean => ALLOWED.some((p) => channel.startsWith(p))

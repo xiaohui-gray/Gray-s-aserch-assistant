@@ -77,6 +77,25 @@ class VideoApi {
         return data["isLogin"]?.jsonPrimitive?.contentOrNull == "true"
     }
 
+    /**
+     * 按 B站 投稿分区（tids）过滤出候选 bvid 集合。
+     * 网页搜索的 tids 已被 B站 下线（“分区筛选维护升级中”），改用搜索 API 逐分区取并集。
+     */
+    suspend fun partitionBvids(keyword: String, tids: Int, ua: String, pages: Int = 2): Set<String> {
+        val out = HashSet<String>()
+        for (p in 1..pages) {
+            val u = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=" +
+                java.net.URLEncoder.encode(keyword, "UTF-8") + "&tids=$tids&page=$p"
+            val data = get(u, ua) ?: continue
+            val arr = data["result"]?.jsonArray ?: continue
+            for (e in arr) {
+                val bv = runCatching { e.jsonObject["bvid"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                if (!bv.isNullOrBlank()) out.add(bv)
+            }
+        }
+        return out
+    }
+
     companion object {
         fun metaFromView(bvid: String, data: JsonObject): VideoMeta = VideoMeta(
             id = bvid,

@@ -34,6 +34,11 @@ class LsBridge(private val vm: PlayerViewModel) {
     }
 
     @JavascriptInterface
+    fun reportQualities(s: String) {
+        vm.onQualities(s)
+    }
+
+    @JavascriptInterface
     fun hideElement(s: String) {
         if (!s.isNullOrBlank()) vm.onHideElementFromPage(s)
     }

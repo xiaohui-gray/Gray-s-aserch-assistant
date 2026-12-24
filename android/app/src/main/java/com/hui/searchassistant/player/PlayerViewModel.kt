@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 
 class PlayerViewModel(app: Application, private val initialUrl: String) : AndroidViewModel(app) {
@@ -91,6 +93,14 @@ class PlayerViewModel(app: Application, private val initialUrl: String) : Androi
     /** 是否登录 B站（用于提示清晰度上限） */
     private val _loggedIn = MutableStateFlow(false)
     val loggedIn: StateFlow<Boolean> = _loggedIn.asStateFlow()
+
+    /** 最近一次打开清晰度面板的时间：面板在 WebView 里，期间要把触摸交还给页面 */
+    private val _qualityPanelAt = MutableStateFlow(0L)
+    val qualityPanelAt: StateFlow<Long> = _qualityPanelAt.asStateFlow()
+
+    /** 页面提供的清晰度选项：[data-quality, 显示文案] */
+    private val _qualities = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val qualities: StateFlow<List<Pair<String, String>>> = _qualities.asStateFlow()
 
     private val pickerJs: String by lazy {
         getApplication<Application>().assets.open("inject/picker.js").bufferedReader().readText()
@@ -163,6 +173,64 @@ class PlayerViewModel(app: Application, private val initialUrl: String) : Androi
     fun seekTo(sec: Double) {
         val w = _webView.value ?: return
         w.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){try{v.currentTime=$sec}catch(e){}}})()", null)
+    }
+
+    /** 倍速：直接设 video.playbackRate（B站 页面自己的倍速按钮在手机版里默认不可用） */
+    fun setSpeed(rate: Double) {
+        val w = _webView.value ?: return
+        w.evaluateJavascript("(function(){var v=document.querySelector('video');if(v){try{v.playbackRate=$rate}catch(e){}}})()", null)
+    }
+
+    /** 打开页面自带的清晰度面板（登录后可按 B站 的方式选择） */
+    fun openQualityPanel() {
+        val w = _webView.value ?: return
+        _qualityPanelAt.value = System.currentTimeMillis()
+        w.evaluateJavascript("(function(){var b=document.querySelector('.gsl-control-btn-quality');if(b)b.click()})()", null)
+    }
+
+    /** 打开页面清晰度面板并读出选项（菜单在可见区域外，改用 Compose 自己的菜单展示） */
+    fun requestQualities() {
+        val w = _webView.value ?: return
+        w.evaluateJavascript(
+            "(function(){var b=document.querySelector('.gsl-control-btn-quality');if(b)b.click();" +
+                "setTimeout(function(){var a=[];document.querySelectorAll('.gsl-quality-item').forEach(function(e){" +
+                "a.push([String(e.getAttribute('data-quality')),(e.innerText||'').replace(/\\s+/g,' ').trim()])});" +
+                "try{window.__lsAndroid.reportQualities(JSON.stringify(a))}catch(e){}" +
+                "var p=document.querySelector('.gsl-quality-panel');if(p)p.style.setProperty('display','none','important')},700)})()",
+            null
+        )
+    }
+
+    fun onQualities(s: String) {
+        val arr = runCatching { Json.parseToJsonElement(s).jsonArray }.getOrNull() ?: return
+        _qualities.value = arr.mapNotNull { el ->
+            val a = runCatching { el.jsonArray }.getOrNull() ?: return@mapNotNull null
+            val q = a.getOrNull(0)?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val t = a.getOrNull(1)?.jsonPrimitive?.contentOrNull ?: ""
+            if (q.isBlank()) null else q to t
+        }
+    }
+
+    /** 选择清晰度：打开页面面板后点对应 data-quality 的项 */
+    fun selectQuality(q: String) {
+        val w = _webView.value ?: return
+        w.evaluateJavascript(
+            "(function(){var b=document.querySelector('.gsl-control-btn-quality');if(b)b.click();" +
+                "setTimeout(function(){var it=[].slice.call(document.querySelectorAll('.gsl-quality-item')).filter(function(e){" +
+                "return String(e.getAttribute('data-quality'))==='$q'})[0];if(it)it.click();" +
+                "var p=document.querySelector('.gsl-quality-panel');if(p)p.style.setProperty('display','none','important')},400)})()",
+            null
+        )
+    }
+
+    /** 退出全屏（兼容页面自己弹的全屏 custom view） */
+    fun exitFullscreenAll() {
+        val cb = customCallback
+        customCallback = null
+        runCatching { cb?.onCustomViewHidden() }
+        setCustomView(null, null)
+        _pageFullscreen.value = false
+        _fullscreen.value = false
     }
 
     fun setCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
