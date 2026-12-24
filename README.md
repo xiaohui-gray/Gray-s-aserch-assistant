@@ -8,6 +8,8 @@
 
 详细产品介绍见 [软件介绍.md](./软件介绍.md)。
 
+维护/交接请看 [技术指南.md](./技术指南.md)（架构、关键不变量、调试方式、发布流程）。
+
 ## 下载
 
 前往 [Releases](https://github.com/xiaohui-gray/Gray-s-aserch-assistant/releases) 下载：
