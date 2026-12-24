@@ -31,13 +31,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,7 +82,9 @@ import com.hui.searchassistant.ui.theme.Danger
 import com.hui.searchassistant.ui.theme.Muted
 import com.hui.searchassistant.ui.theme.Panel
 import com.hui.searchassistant.ui.theme.Panel2
+import com.hui.searchassistant.ui.theme.Warn
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.delay
 
 private const val PAUSE_JS = "document.querySelectorAll('video').forEach(function(v){try{v.pause()}catch(e){}})"
 
@@ -88,7 +94,7 @@ class PlayerViewModelFactory(private val app: App, private val url: String) : Vi
 }
 
 @Composable
-fun PlayerScreen(url: String, onBack: () -> Unit) {
+fun PlayerScreen(url: String, onBack: () -> Unit, onSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val app = context.applicationContext as App
     val vm: PlayerViewModel = viewModel(factory = PlayerViewModelFactory(app, url))
@@ -105,31 +111,41 @@ fun PlayerScreen(url: String, onBack: () -> Unit) {
     val notice by vm.notice.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val apiKey by vm.apiKey.collectAsStateWithLifecycle()
+    var dragging by remember { mutableStateOf<Float?>(null) }
     val isFullscreen = fullscreen || pageFs
-    val portrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
-    val desktop = settings.playerMode == "desktop"
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val mode by vm.mode.collectAsStateWithLifecycle()
+    val desktop = mode == "desktop"
+    val probe by vm.probe.collectAsStateWithLifecycle()
+    val loggedIn by vm.loggedIn.collectAsStateWithLifecycle()
+    var controlsAt by remember { mutableLongStateOf(0L) }
+    var maskUntil by remember { mutableLongStateOf(0L) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val factory = remember { PlayerWebFactory(context) }
-    val webView = remember {
-        vm.webView ?: factory.create(vm) { v, cb -> vm.setCustomView(v, cb) }.also { vm.attachWebView(it) }
-    }
+    val webView by vm.webView.collectAsStateWithLifecycle()
 
-    fun targetUrl(u: String): String =
-        if (desktop) (BuiltinSources.normalizeVideoUrl(u) ?: u) else (BuiltinSources.toMobileUrl(u) ?: u)
+    // 控制条自动隐藏：播放中 3.5 秒后隐藏；暂停 / 拖动中 / 刚点过则显示
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(400)
+        }
+    }
+    val controlsVisible = state.paused || dragging != null || now - controlsAt < 3500
 
     LaunchedEffect(Unit) {
-        vm.reloadRequest = { u -> webView.loadUrl(targetUrl(u)) }
-        vm.pickerStarter = { onResult ->
-            webView.post { factory.runPicker(webView) { sel -> onResult(sel) } }
+        vm.setBuilder {
+            factory.create(vm, vm.mode.value == "desktop") { v, cb -> vm.setCustomView(v, cb) }
         }
         vm.screenshotProvider = {
             val act = findActivity(context)
-            if (act == null) null else app.container.screenshot.capture(act, webView)
+            val w = vm.webView.value
+            if (act == null || w == null) null else app.container.screenshot.capture(act, w)
         }
-        if (webView.url.isNullOrBlank() || webView.url == "about:blank") webView.loadUrl(targetUrl(vm.url.value))
     }
     LaunchedEffect(overrides) {
-        if (overrides.isNotEmpty()) factory.applyOverrides(webView, desktop, overrides)
+        webView?.let { if (overrides.isNotEmpty()) factory.applyOverrides(it, desktop, overrides) }
     }
 
     // 切后台暂停；离开页面由 ViewModel.onCleared 销毁
@@ -138,10 +154,10 @@ fun PlayerScreen(url: String, onBack: () -> Unit) {
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_PAUSE -> {
-                    webView.evaluateJavascript(PAUSE_JS, null)
-                    webView.onPause()
+                    vm.pauseVideo()
+                    vm.webViewPause()
                 }
-                Lifecycle.Event.ON_RESUME -> webView.onResume()
+                Lifecycle.Event.ON_RESUME -> vm.webViewResume()
                 else -> {}
             }
         }
@@ -179,31 +195,36 @@ fun PlayerScreen(url: String, onBack: () -> Unit) {
         if (customView != null) {
             vm.customCallback?.onCustomViewHidden()
             vm.setCustomView(null, null)
-        } else if (fullscreen) {
+            vm.onPageFullscreen(false)
+        } else if (isFullscreen) {
             vm.setFullscreen(false)
+            vm.onPageFullscreen(false)
         } else {
-            webView.evaluateJavascript(PAUSE_JS, null)
+            vm.pauseVideo()
             onBack()
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Bg)) {
+    Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding()) {
         if (!isFullscreen) {
             TopBar(title = meta.title.ifBlank { "播放" }, onBack = {
-                webView.evaluateJavascript(PAUSE_JS, null)
+                vm.pauseVideo()
                 onBack()
             }, trailing = {
                 BarButton("⛶ 全屏", { vm.setFullscreen(true) })
                 Spacer(Modifier.width(6.dp))
-                BarButton("🙈 隐藏此元素", { vm.startPicker() }, enabled = !picking)
+                BarButton(if (desktop) "切到手机版" else "切到桌面版", { vm.switchMode(if (desktop) "mobile" else "desktop") })
+                Spacer(Modifier.width(6.dp))
+                BarButton("🙈 隐藏", { vm.startPicker() }, enabled = !picking)
                 Spacer(Modifier.width(6.dp))
                 BarButton("撤销", { vm.undoHide() })
             })
         }
 
         // 播放器区域
-        val playerModifier = if (isFullscreen || !portrait) Modifier.fillMaxWidth().weight(1f)
-        else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        val playerModifier =
+            if (isFullscreen || landscape) Modifier.fillMaxWidth().weight(1f)
+            else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
         Box(playerModifier.background(androidx.compose.ui.graphics.Color.Black)) {
             if (customView != null) {
                 AndroidView(
@@ -216,14 +237,18 @@ fun PlayerScreen(url: String, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                AndroidView(
-                    factory = {
-                        (webView.parent as? ViewGroup)?.removeView(webView)
-                        webView
-                    },
-                    update = { it.onResume() },
-                    modifier = Modifier.fillMaxSize()
-                )
+                webView?.let { w ->
+                    key(w) {
+                        AndroidView(
+                            factory = {
+                                (w.parent as? ViewGroup)?.removeView(w)
+                                w
+                            },
+                            update = { it.onResume() },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
             if (loading && customView == null) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center), color = Accent)
@@ -241,10 +266,116 @@ fun PlayerScreen(url: String, onBack: () -> Unit) {
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
+            if (isFullscreen) {
+                Row(
+                    Modifier.align(Alignment.TopEnd).padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BarButton("← 返回", { vm.pauseVideo(); onBack() })
+                    Spacer(Modifier.width(6.dp))
+                    BarButton("✕ 退出全屏", {
+                        vm.setFullscreen(false)
+                        vm.onPageFullscreen(false)
+                    }, primary = true)
+                }
+            }
+
+            // 自己的播放控制条：不依赖平台页面自己的控件
+            if (!controlsVisible && customView == null && !picking) {
+                // 控制条隐藏后，点一下视频区域把它叫出来
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { controlsAt = System.currentTimeMillis() }
+                )
+            }
+            if (controlsVisible) {
+                val dur = state.duration
+                val maxSec = maxOf(1f, dur.toFloat())
+                Row(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BarButton(if (state.paused) "▶ 播放" else "⏸ 暂停", {
+                        controlsAt = System.currentTimeMillis()
+                        if (state.paused) maskUntil = System.currentTimeMillis() + 450
+                        vm.togglePlay()
+                    })
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${Prompts.formatSec(state.currentTime)} / ${Prompts.formatSec(dur)}",
+                        color = androidx.compose.ui.graphics.Color.White,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Slider(
+                        value = (dragging ?: state.currentTime.toFloat()).coerceIn(0f, maxSec),
+                        onValueChange = { dragging = it },
+                        onValueChangeFinished = {
+                            dragging?.let { vm.seekTo(it.toDouble()) }
+                            dragging = null
+                            controlsAt = System.currentTimeMillis()
+                        },
+                        valueRange = 0f..maxSec,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            // 恢复播放瞬间盖一下黑：模拟器/部分设备上视频 Surface 重建会闪一帧绿色
+            if (now < maskUntil) {
+                Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Color.Black))
+            }
         }
 
         if (!isFullscreen) {
-            Column(Modifier.weight(1f).fillMaxWidth()) {
+            if (!loggedIn) {
+                Row(
+                    Modifier.fillMaxWidth().background(Panel).padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "未登录 B站：清晰度受限（当前 360P）",
+                        color = Warn,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BarButton("去登录", onSettings, primary = true)
+                }
+            }
+            // 页面诊断：没有 video 或视频报错时给提示 + 一键切换页面模式
+            val p = probe
+            if (!loading && p != null && (p.count == 0 || p.err.isNotBlank())) {
+                Row(
+                    Modifier.fillMaxWidth().background(Panel).padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (p.count == 0) "页面里没有检测到视频元素（${if (desktop) "桌面版" else "手机版"}）"
+                        else "视频加载出错：${p.err}",
+                        color = Warn,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BarButton(
+                        if (desktop) "换手机版" else "换桌面版",
+                        { vm.switchMode(if (desktop) "mobile" else "desktop") },
+                        primary = true
+                    )
+                }
+            }
+            Column(
+                if (landscape) Modifier.fillMaxWidth().height(210.dp)
+                else Modifier.weight(1f).fillMaxWidth()
+            ) {
                 EplistModule(vm, eplist)
                 QnaPanel(vm, settings.quickActions, apiKey.isNotBlank(), state, notice)
             }

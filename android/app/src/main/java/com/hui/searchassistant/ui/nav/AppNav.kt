@@ -86,7 +86,7 @@ fun AppNav(vm: MainViewModel) {
             }
             composable("player?url={url}", arguments = listOf(navArgument("url") { type = NavType.StringType })) { entry ->
                 val url = Uri.decode(entry.arguments?.getString("url") ?: "")
-                PlayerScreen(url = url, onBack = { nav.popBackStack() })
+                PlayerScreen(url = url, onBack = { nav.popBackStack() }, onSettings = { nav.navigate("settings") })
             }
             composable("settings") {
                 SettingsScreen(onBack = { nav.popBackStack() }, onLogin = { nav.navigate("login") })

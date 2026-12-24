@@ -61,8 +61,10 @@ data class Settings(
     /** totalrank | pubdate | click */
     val order: String = "totalrank",
     val quickActions: List<QuickAction> = Defaults.QUICK_ACTIONS,
-    /** mobile | desktop：播放页用手机版还是桌面版网页 */
-    val playerMode: String = "mobile"
+    /** mobile | desktop：播放页用手机版还是桌面版网页（默认手机版：强制展开播放器容器后可自动播放） */
+    val playerMode: String = "mobile",
+    /** 播放页模式迁移版本号；<3 的旧配置会在读取时切到手机版 */
+    val playerModeVersion: Int = 0
 ) {
     val activePartitionConfig: PartitionConfig?
         get() = partitions.find { it.id == activePartition } ?: partitions.firstOrNull()
@@ -167,4 +169,15 @@ data class SourceStatus(
     val status: String,
     val count: Int = 0,
     val message: String? = null
+)
+
+/** 页面诊断：有没有 video、readyState、错误、源地址 */
+@Serializable
+data class VideoProbe(
+    val count: Int = 0,
+    val ready: Int = -1,
+    val err: String = "",
+    val paused: Boolean? = null,
+    val src: String = "",
+    val url: String = ""
 )

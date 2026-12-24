@@ -134,6 +134,28 @@
     else setTimeout(sendMeta, 400)
   }
   whenReady()
+  // 登录后自动切到可用的最高画质（面板里带 App 徽标的 1080P 需要 App，不发起点它）
+  var qualityTried = false
+  var tryBestQuality = function () {
+    if (qualityTried) return
+    var st = window.__INITIAL_STATE__ || {}
+    var logged = !!(st.common && st.common.userInfo && st.common.userInfo.isLogin)
+    if (!logged) { qualityTried = true; return }
+    var btn = document.querySelector('.gsl-control-btn-quality')
+    if (!btn) return
+    var cur = (btn.innerText || '').trim()
+    if (/1080P/.test(cur)) { qualityTried = true; return }
+    qualityTried = true
+    btn.click()
+    setTimeout(function () {
+      var items = Array.prototype.slice.call(document.querySelectorAll('.gsl-quality-item'))
+      var best = items
+        .filter(function (i) { return !i.querySelector('.gsl-quality-guide-badge') })
+        .sort(function (a, b) { return Number(b.getAttribute('data-quality') || 0) - Number(a.getAttribute('data-quality') || 0) })[0]
+      if (best) best.click()
+    }, 600)
+  }
+  setInterval(tryBestQuality, 2000)
   setInterval(function () {
     if (location.href !== lastHref) whenReady()
     var v = document.querySelector('video')
@@ -143,6 +165,11 @@
         duration: isFinite(v.duration) ? v.duration : 0,
         paused: !!v.paused
       })
+      // 手机版页面默认是"打开App"态，播放器被收起；容器已由 CSS 强制展开，这里补一次自动播放
+      if (v.paused && v.readyState >= 2 && !window.__lsAutoPlayTried) {
+        window.__lsAutoPlayTried = true
+        v.play().catch(function () { window.__lsAutoPlayTried = false })
+      }
     }
   }, 1000)
 })()

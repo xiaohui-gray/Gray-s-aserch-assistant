@@ -19,4 +19,24 @@
       try { var b = window.__lsAndroid; if (b && b.exitFullscreen) b.exitFullscreen() } catch (e) {}
     }
   }
+
+  // WebView 里 100vh 可能是 0（桌面版/手机版页面都踩到过），统一用 JS 算播放器高度写进 CSS 变量
+  var fit = function () {
+    try {
+      var vw = window.innerWidth || 0
+      var vh = window.innerHeight || 0
+      if (!vw || !vh) return
+      var h = Math.min(vh, vw * 0.5625)
+      var top = Math.max(0, (vh - h) / 2)
+      var r = document.documentElement && document.documentElement.style
+      if (!r) return
+      r.setProperty('--ls-player-h', h + 'px')
+      r.setProperty('--ls-player-top', top + 'px')
+    } catch (e) {}
+  }
+  window.__lsFit = fit
+  fit()
+  window.addEventListener('resize', fit)
+  document.addEventListener('DOMContentLoaded', fit)
+  setInterval(fit, 1500)
 })()

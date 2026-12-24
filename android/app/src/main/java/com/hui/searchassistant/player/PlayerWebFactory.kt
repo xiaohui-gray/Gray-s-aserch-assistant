@@ -3,6 +3,8 @@ package com.hui.searchassistant.player
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -43,6 +45,13 @@ class PlayerWebFactory(private val context: Context) {
             [class*="share"],[class*="Share"],[class*="bottom-bar"],[class*="BottomBar"],[class*="action-bar"],[class*="ActionBar"],
             [class*="toast"],[class*="Toast"],[class*="login"],[class*="Login"],[class*="popup"],[class*="Popup"],
             [class*="banner"],[class*="Banner"]{display:none!important}
+            /* 手机版视频页默认是"打开 App"态：真实播放器容器 .video-share 被内联 display:none 收起，强制展开 */
+            .gsl-poster{display:none!important}
+            .awake-play-bar,[class*="awake-play"]{display:none!important}
+            .m-video .m-video-normal{height:auto!important}
+            .m-video .video-share{display:block!important;width:100%!important;height:var(--ls-player-h,56.25vw)!important}
+            .m-video .m-video-player,.m-video .player-container,.m-video .player,
+            .m-video .gsl-wrap,.m-video .gsl-area,.m-video .gsl-lazy-loaded{display:block!important;width:100%!important;height:100%!important}
         """.trimIndent()
 
         private val ORIGINS = setOf("https://www.bilibili.com", "https://m.bilibili.com")
@@ -71,16 +80,17 @@ class PlayerWebFactory(private val context: Context) {
                 ";var r=document.documentElement;" +
                 "if(r)r.appendChild(s);else document.addEventListener('readystatechange',function(){if(document.documentElement)document.documentElement.appendChild(s)});})()"
             )
-        val body = if (desktop) adapterJs else "window.__lsMobileCss=${JsonPrimitive(MOBILE_CSS)};\n" + adapterJs + "\n" + mobileJs
-        return cssJs + "\n" + body
+        val body = if (desktop) adapterJs else "window.__lsMobileCss=${JsonPrimitive(MOBILE_CSS)};\n" + adapterJs + ";\n" + mobileJs
+        // 每段用分号隔开：多个 IIFE 用换行连接会被解析成 (...)(...)，直接在页面脚本前抛错
+        return cssJs + ";\n" + body
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun create(
         vm: PlayerViewModel,
+        desktop: Boolean,
         onCustomView: (View?, WebChromeClient.CustomViewCallback?) -> Unit
     ): WebView {
-        val desktop = vm.settings.value.playerMode == "desktop"
         val w = WebView(context)
         w.settings.apply {
             javaScriptEnabled = true
@@ -136,6 +146,11 @@ class PlayerWebFactory(private val context: Context) {
         }
 
         w.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                Log.i("lsweb", "[${message.messageLevel()}] ${message.message()} @${message.sourceId()}:${message.lineNumber()}")
+                return true
+            }
+
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 vm.setLoading(newProgress < 100)
             }

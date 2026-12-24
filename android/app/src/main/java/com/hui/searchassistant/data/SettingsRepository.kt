@@ -105,6 +105,10 @@ class SettingsRepository(
         if (s.partitions.none { it.id == s.activePartition }) {
             s = s.copy(activePartition = s.partitions.firstOrNull()?.id ?: "all")
         }
+        // v3：手机版页面强制展开播放器容器 + 自动播放后可用，默认切回手机版（用户仍可手动切桌面版）
+        if (s.playerModeVersion < 3) {
+            s = s.copy(playerMode = "mobile", playerModeVersion = 3)
+        }
         s
     } catch (e: Exception) {
         Defaults.SETTINGS

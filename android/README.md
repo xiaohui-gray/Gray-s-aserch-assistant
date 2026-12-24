@@ -51,8 +51,15 @@ app/src/main/assets/inject/          adapter.js · mobile-player.js（安卓专�
 
 - **搜索抓取不可见**：1×1、alpha=0 的 WebView，桌面 UA 加载 `search.bilibili.com`，轮询卡片出现后注入 `search-extract.js`。排序 / 分区参数与桌面一致（`order`、`tids`）。
 - **播放页两种模式**（设置 → 播放页）：
-  - `mobile`：手机 UA 加载 `m.bilibili.com`，`shouldOverrideUrlLoading` 拦截 `bilibili://` / `intent://` 防止唤起 App；按类名关键字 + 文本启发式隐藏「打开 App / 推荐 / 评论」等。**类名是启发式的，真机验证后可能需要调整 `PlayerWebFactory.MOBILE_CSS` 和 `mobile-player.js`。**
-  - `desktop`：桌面 UA 加载 `www.bilibili.com`，复用桌面版 `playerCss / playerHide / player.js`（通过 `adapter.js` 把 `window.__ls` 桥到安卓）。
+  - `mobile`（默认）：手机 UA 加载 `m.bilibili.com`。B站 手机版视频页默认是「打开 App」态：真实播放器容器 `.video-share` 被内联 `display:none` 收起；`MOBILE_CSS` 强制展开它、隐藏 `.gsl-poster` / `awake-play-bar`，`mobile-player.js` 负责自动播放、画质自动选择、状态上报。`shouldOverrideUrlLoading` 拦截 `bilibili://` / `intent://` 防止唤起 App。**类名是启发式的，平台改版后需要调整 `PlayerWebFactory.MOBILE_CSS` 和 `mobile-player.js`。**
+  - `desktop`：桌面 UA 加载 `www.bilibili.com`，复用桌面版 `playerCss / playerHide / player.js`（通过 `adapter.js` 把 `window.__ls` 桥到安卓）。已知问题：B站 桌面播放器在本 App 的 WebView 里不会自动开始（点播放按钮也不响应），适合作为备选/对照。
+- **播放控制**：不依赖平台页面自己的控件，播放页底部有自绘控制条（播放/暂停 + 进度拖动 + 时间），3.5 秒无操作自动隐藏，点视频区域重新显示；控制条由 Compose 覆盖在 WebView 上。
+- **WebView 的坑（都踩过）**：
+  - 这个 WebView 里 `100vh` 恒为 `0`（`vw` 正常）→ 不要用 `vh` 定播放器高度；`adapter.js` 里用 JS 计算并写入 CSS 变量 `--ls-player-h` / `--ls-player-top`，监听 resize。
+  - 多段注入脚本拼接必须用 `;\n` 分隔；用 `\n` 连接多个 IIFE 会被解析成连续调用，整段在页面启动前抛错（症状：CSS/适配层完全不生效）。
+  - 播放页需要 `statusBarsPadding()`，否则顶栏按钮压在状态栏下面点不到。
+  - 暂停后再播放，模拟器上可能闪一帧绿色（视频 Surface 重建）；恢复播放时用 0.45s 黑色遮罩盖住。
+- **登录与画质**：未登录 B站 时手机版页面默认 360P（面板里 1080P 带 App 徽标、720P 需登录）。设置 → 登录 / 扫码 登录后，`mobile-player.js` 会自动切到最高非 App 清晰度；未登录时播放页有提示与「去登录」入口。
 - **注入时机**：支持时用 `WebViewCompat.addDocumentStartJavaScript/StyleSheet`（页面脚本之前，无闪烁）；否则 `onPageFinished` 兜底。
 - **截图问答**：`PixelCopy` 截播放器区域（minSdk 26），长边 1300px、JPEG 85；截不到画面时把 `Screenshot` 换成 MediaProjection。
 - **时间守卫只在前台计时**：`deadline` 是绝对时间戳并落盘；回前台 / 重启按真实时间核对；到点弹窗，延长 10 分钟 ×2 后硬停；改预算立即按已用时间重算。
@@ -61,14 +68,16 @@ app/src/main/assets/inject/          adapter.js · mobile-player.js（安卓专�
 
 ## P0 真机验证清单
 
-1. `mobile` 模式视频页能否播放、控制条是否可用、`bilibili://` 是否被拦住
-2. 未登录 / 登录后的清晰度
-3. PixelCopy 能否截到视频帧（问画面）
-4. 搜索抽取数量与字段（封面 / 播放量 / 发布时间）
-5. 横竖屏切换、全屏进出、返回后无后台声音
+1. ~~`mobile` 模式视频页能否播放~~（已在 MuMu 模拟器验证：强制展开 `.video-share` + 自动播放后可以播）
+2. 登录后清晰度自动切换是否生效（未登录 360P）
+3. PixelCopy 能否截到视频帧（问画面，需要 API Key）
+4. 搜索抽取数量与字段（已在模拟器验证：39 条，封面 / 播放量 / 时间都有）
+5. 横竖屏切换、全屏进出、返回后无后台声音（全屏进出已在模拟器验证）
 
 ## 已知未实现
 
 - 自定义检索源（数据模型已预留，设置页未做）
 - 问答历史落盘（目前内存，按视频 key）
 - Release 签名
+- 桌面版播放模式在本 App 内无法自动开播（仅作备选）
+- 模拟器上「暂停→播放」可能闪绿：已加 0.45s 黑色遮罩；若仍出现，属模拟器/解码器问题

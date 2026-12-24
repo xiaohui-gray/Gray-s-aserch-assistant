@@ -86,7 +86,7 @@ object BuiltinSources {
             html,body{overflow:hidden!important;background:#000!important;min-width:0!important}
             body{visibility:hidden!important}
             #bilibili-player,#bilibili-player *{visibility:visible!important}
-            #bilibili-player{position:fixed!important;left:0!important;top:max(0px, calc((100vh - 56.25vw) / 2))!important;width:100vw!important;height:min(100vh, 56.25vw)!important;max-width:none!important;z-index:2147483000!important;background:#000!important}
+            #bilibili-player{position:fixed!important;left:0!important;top:var(--ls-player-top,0px)!important;width:100vw!important;height:var(--ls-player-h,56.25vw)!important;max-width:none!important;z-index:2147483000!important;background:#000!important}
             #bilibili-player .bpx-player-control-wrap,#bilibili-player .bpx-player-control-bottom{opacity:1!important}
             #bilibili-player .bpx-player-control-bottom-center,#bilibili-player .bpx-player-control-bottom-center *{visibility:hidden!important;pointer-events:none!important}
             #bilibili-player .bpx-player-pbp{visibility:hidden!important;pointer-events:none!important}
