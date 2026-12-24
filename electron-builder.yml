@@ -1,0 +1,44 @@
+# electron-builder 配置：产出 NSIS 安装包 + 单文件便携版 + zip
+# 注意：可执行文件名与产物名用 ASCII（NSIS 自解压对含中文/日文的路径兼容性差），
+# 显示名（窗口标题、产品名、快捷方式）仍是 productName。
+appId: com.huisousuo.app
+productName: 灰の搜索助手
+copyright: Copyright © 2026
+
+directories:
+  output: release
+  buildResources: build
+
+# Electron 二进制：首次打包时下载到 %LOCALAPPDATA%\electron\Cache（与 pnpm install 共用缓存，不重复下载）；
+# 国内可设环境变量 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+
+# 只打包构建产物；本项目没有运行时依赖
+files:
+  - out/**
+  - package.json
+asar: true
+npmRebuild: false
+
+win:
+  icon: build/icon.ico
+  executableName: hui-search-assistant
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  include: build/installer.nsh
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 灰の搜索助手
+  artifactName: hui-search-assistant-setup-${version}.${ext}
+
+portable:
+  artifactName: hui-search-assistant-${version}-portable.${ext}

@@ -1,0 +1,10 @@
+node_modules/
+out/
+.smoke-data/
+scripts/bin/
+release/
+*.log
+.DS_Store
+.smoke-*
+*.tmp
+*.local
